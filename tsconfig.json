@@ -18,5 +18,5 @@
     "esModuleInterop": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["backend/src", "backend/test", "frontend/src", "vite.config.ts"]
+  "include": ["backend/src", "backend/test", "frontend/src", "shared", "vite.config.ts"]
 }

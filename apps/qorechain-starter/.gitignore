@@ -1,0 +1,9 @@
+node_modules/
+dist/
+artifacts/
+cache/
+coverage/
+ignition/deployments/
+.env
+.env.*
+!.env.example

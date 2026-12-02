@@ -1,7 +1,11 @@
 import { MsgSend } from "cosmjs-types/cosmos/bank/v1beta1/tx";
+import { decodeQoreAddress } from "./config";
 import type { PaymentIntentRecord } from "./store";
 
 const HYBRID_SIGNATURE_BYTES = 4627;
+const HYBRID_ALGORITHM_ID_TO_NAME: Readonly<Record<string, string>> = {
+  "1": "dilithium5",
+};
 
 export interface ExpectedPayment {
   txHash: string;
@@ -93,7 +97,26 @@ function requireRecord(value: unknown, name: string): Record<string, unknown> {
   return record;
 }
 
-function verifyHybridEvidence(body: Record<string, unknown>, txResponse: Record<string, unknown>): void {
+function hybridAlgorithmName(algorithmId: unknown): string {
+  let normalizedId: string;
+  if (typeof algorithmId === "number" && Number.isSafeInteger(algorithmId) && algorithmId >= 0) {
+    normalizedId = String(algorithmId);
+  } else if (typeof algorithmId === "string" && /^(0|[1-9]\d*)$/.test(algorithmId)) {
+    normalizedId = algorithmId;
+  } else {
+    return fail("Hybrid signature algorithm_id is missing or malformed.");
+  }
+
+  const algorithmName = HYBRID_ALGORITHM_ID_TO_NAME[normalizedId];
+  if (!algorithmName) return fail(`Unsupported hybrid signature algorithm_id: ${normalizedId}.`);
+  return algorithmName;
+}
+
+function verifyHybridEvidence(
+  body: Record<string, unknown>,
+  txResponse: Record<string, unknown>,
+  expectedSenderAddress: string,
+): void {
   const extensions: unknown[] = [];
   for (const key of ["extension_options", "non_critical_extension_options"]) {
     const candidate = body[key];
@@ -110,10 +133,7 @@ function verifyHybridEvidence(body: Record<string, unknown>, txResponse: Record<
   if (hybridExtensions.length !== 1) return fail("Required hybrid signature extension is missing or ambiguous.");
 
   const hybrid = hybridExtensions[0];
-  const algorithmId = hybrid.algorithm_id;
-  if ((typeof algorithmId !== "string" && typeof algorithmId !== "number") || String(algorithmId).length === 0) {
-    return fail("Hybrid signature algorithm_id is missing.");
-  }
+  const extensionAlgorithmName = hybridAlgorithmName(hybrid.algorithm_id);
   if (typeof hybrid.pqc_signature !== "string") return fail("Hybrid PQC signature is missing.");
   if (decodeBase64(hybrid.pqc_signature).length !== HYBRID_SIGNATURE_BYTES) {
     return fail(`Hybrid PQC signature is not ${HYBRID_SIGNATURE_BYTES} bytes.`);
@@ -141,6 +161,23 @@ function verifyHybridEvidence(body: Record<string, unknown>, txResponse: Record<
       return fail("Hybrid-verification event attributes are malformed or duplicated.");
     }
     values.set(attribute.key, attribute.value);
+  }
+
+  const eventAddress = values.get("address");
+  if (!eventAddress) return fail("Hybrid-verification event address is missing or malformed.");
+  try {
+    decodeQoreAddress(eventAddress);
+  } catch {
+    return fail("Hybrid-verification event address is malformed.");
+  }
+  if (eventAddress !== expectedSenderAddress) {
+    return fail("Hybrid-verification event address does not match the bound wallet.");
+  }
+
+  const eventAlgorithmName = values.get("algorithm_id");
+  if (!eventAlgorithmName) return fail("Hybrid-verification event algorithm_id is missing.");
+  if (eventAlgorithmName !== extensionAlgorithmName) {
+    return fail("Hybrid-verification event algorithm does not match the signature extension.");
   }
   if (values.get("status") !== "verified") return fail("QoreChain did not report verified hybrid signing.");
 }
@@ -175,14 +212,14 @@ export function verifyTransactionResponse(
 
     const send = decodeMsgSend(body.messages[0]);
     if (send.fromAddress !== expected.senderAddress) return { ok: false, reason: "Transaction sender does not match the bound wallet." };
-    if (send.toAddress !== expected.recipient) return { ok: false, reason: "Transaction recipient does not match the merchant." };
+    if (send.toAddress !== expected.recipient) return { ok: false, reason: "Transaction recipient does not match the expected recipient." };
     if (send.amount.length !== 1) return { ok: false, reason: "MsgSend must contain exactly one coin." };
     if (send.amount[0].denom !== expected.denom) return { ok: false, reason: "Payment denomination does not match uqor." };
     if (send.amount[0].amount !== expected.amountBaseUnits) {
       return { ok: false, reason: "Payment amount does not match the fixed base-unit amount." };
     }
 
-    verifyHybridEvidence(body, txResponse);
+    verifyHybridEvidence(body, txResponse, expected.senderAddress);
     return { ok: true };
   } catch (cause) {
     return {

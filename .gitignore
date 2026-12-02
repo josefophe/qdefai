@@ -1,7 +1,12 @@
 node_modules/
 dist/
 .env
+.env.*
+!.env.example
 data/
+coverage/
+.vite/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.tsbuildinfo
